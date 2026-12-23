@@ -72,10 +72,17 @@ async function callLostArk(path, res) {
         authorization: `bearer ${currentKey}`,
       },
     });
-    const data = await response.json();
+    const text = await response.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      console.error(`로스트아크 API 응답이 JSON 아님: ${path} / HTTP ${response.status} / ${text.slice(0, 80)}`);
+      return res.status(502).json({ error: "로스트아크 API 호출 중 오류가 발생했습니다." });
+    }
     res.status(response.status).json(data);
   } catch (err) {
-    console.error("로스트아크 API 호출 실패:", err.message);
+    console.error(`로스트아크 API 호출 실패: ${path}`, err.message);
     res.status(502).json({ error: "로스트아크 API 호출 중 오류가 발생했습니다." });
   }
 }
@@ -247,7 +254,8 @@ setInterval(() => {
 // 하위 호환
 app.get("/character/:name", (req, res) => callLostArk(`/armories/characters/${encodeURIComponent(req.params.name)}/profiles`, res));
 app.get("/character/:name/arkpassive", (req, res) => callLostArk(`/armories/characters/${encodeURIComponent(req.params.name)}/arkpassive`, res));
-app.get("/gamecontents/calendar", (req, res) => callLostArk(`/gamecontents/calendar`, res));
+// API 11.0.0에서 캘린더 API 삭제
+app.get("/gamecontents/calendar", (req, res) => res.status(410).json({ error: "캘린더 API가 삭제되었습니다." }));
 app.get("/news/events", (req, res) => callLostArk(`/news/events`, res));
 app.get("/news/notices", (req, res) => callLostArk(`/news/notices`, res));
 
@@ -584,82 +592,10 @@ function getGemYesterdayAvg(gemName) {
   return entry.n ? Math.round(entry.sum / entry.n) : (entry.avgPrice || 0);
 }
 
-let lastGemSampleAt = 0;
-
+// API 11.0.0에서 경매 API(/auctions/items) 삭제 → 보석 시세 수집 중단
+// 기존 히스토리는 /markets/gems/stats 로 계속 조회됩니다.
 async function refreshGemsCache() {
-  try {
-    await gemHistoryReady; // 저장된 기록을 다 불러온 뒤에 시작
-    const samples = [];
-
-    const promises = GEM_NAMES.map((gemName) => {
-      const key = getNextApiKey();
-      return fetch(`${LOSTARK_BASE_URL}/auctions/items`, {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          "content-type": "application/json",
-          authorization: `bearer ${key}`,
-        },
-        body: JSON.stringify({
-          Sort: "BUY_PRICE",
-          CategoryCode: 210000,
-          ItemTier: 4,
-          ItemName: gemName,
-          PageNo: 1,
-          SortCondition: "ASC",
-        }),
-      }).then(async (res) => {
-        if (!res.ok) return null;
-        const gemData = await res.json();
-        if (gemData.Items?.length > 0) {
-          const first = gemData.Items[0];
-          const buyPrice = first.AuctionInfo?.BuyPrice || first.AuctionInfo?.StartPrice || 0;
-
-          // 기록은 아래(30분 간격)에서 한 번에 처리. 여기서는 모아두기만 함.
-          // tradeCount 자리에는 실제 거래 건수가 아니라 경매장 매물 총 개수(TotalCount)를 사용
-          samples.push({ gemName, price: buyPrice, listingCount: gemData.TotalCount || 0 });
-
-          return {
-            Name: first.Name || gemName,
-            Icon: first.Icon || "",
-            Grade: first.Grade || "영웅",
-            BundleCount: 1,
-            CurrentMinPrice: buyPrice,
-            RecentPrice: first.AuctionInfo?.BuyPrice || 0,
-            // 어제 평균이 있으면 그 값, 아직 기록이 없으면 현재가(→ 변동 "-")
-            YDayAvgPrice: getGemYesterdayAvg(gemName) || buyPrice,
-            DayMinPrice: getGemTodayRange(gemName, buyPrice).min,
-            DayMaxPrice: getGemTodayRange(gemName, buyPrice).max,
-            EndDate: first.AuctionInfo?.EndDate || null,
-          };
-        }
-        return null;
-      });
-    });
-
-    const results = await Promise.all(promises);
-    const allItems = results.filter(Boolean);
-
-    if (allItems.length > 0) {
-      CACHE.gems.data = { TotalCount: allItems.length, Items: allItems };
-      CACHE.gems.updatedAt = Date.now();
-      CACHE.gems.lastSuccessAt = Date.now();
-      CACHE.gems.apiStatus = "ONLINE";
-
-      // 방문자가 몇 명이든 30분에 한 번만 기록 (방문자 많은 시간대로 평균이 쏠리지 않게)
-      const now = Date.now();
-      if (now - lastGemSampleAt >= GEM_SAMPLE_INTERVAL_MS) {
-        samples.forEach((s) => recordGemSample(s.gemName, s.price, s.listingCount));
-        await saveGemHistory();
-        lastGemSampleAt = now;
-      }
-    } else {
-      CACHE.gems.apiStatus = "OFFLINE";
-    }
-  } catch (err) {
-    console.error("[cache] gems 갱신 실패:", err.message);
-    CACHE.gems.apiStatus = "OFFLINE";
-  }
+  CACHE.gems.apiStatus = "OFFLINE";
 }
 
 async function refreshAuctionEngravingsCache() {
@@ -774,13 +710,6 @@ async function warmUpCaches() {
   console.log("[cache] 캐시 워밍업 전체 완료");
 }
 warmUpCaches();
-
-// 사이트에 방문자가 없어도 30분마다 보석 가격을 조회해서 기록
-setInterval(() => {
-  if (CACHE.gems.isFetching) return;
-  if (Date.now() - lastGemSampleAt < GEM_SAMPLE_INTERVAL_MS) return;
-  startRefresh("gems");
-}, 60 * 1000);
 
 // 워처: 방문자가 있는 동안(마지막 요청 후 IDLE_LIMIT_MS 이내) 각 카테고리를 intervalMs마다 갱신
 Object.keys(CACHE).forEach((name) => {
