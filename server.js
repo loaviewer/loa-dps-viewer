@@ -3,6 +3,11 @@
 // - 클라이언트(사이트)는 이 서버에만 요청을 보내고,
 // - 이 서버가 대신 로스트아크 공식 API에 키를 붙여서 호출한 뒤 결과를 돌려줌
 // - API 키는 절대 이 파일에 직접 쓰지 않고, 클라우드타입 "환경변수"에만 저장함
+//
+// 2026-12-23 패치 반영:
+// - 경매장 API 삭제 → 보석은 거래소 CategoryCode 210000 사용
+// - 보석 이름: 겁화/작열 → 광휘의 보석(1~10), 성휘의 보석(11~12)
+// - 성장 재료 카테고리: 50010(슬롯) + 51100(무기 진화) + 230000(아크 그리드)
 
 const express = require("express");
 const cors = require("cors");
@@ -27,8 +32,8 @@ function getNextApiKey() {
 
 const ALLOWED_ORIGINS = [
   "https://loaviewer.github.io",
-   "http://127.0.0.1:5500",
-    "http://localhost:5500",
+  "http://127.0.0.1:5500",
+  "http://localhost:5500",
 ];
 
 app.use(cors({ origin: ALLOWED_ORIGINS }));
@@ -37,9 +42,7 @@ app.get("/", (req, res) => {
   res.send("LOA proxy server is running");
 });
 
-// 2026년 8월 6일 추가: 배틀 아이템 등 새 탭을 만들기 전에 정확한 CategoryCode를 확인하기 위한 임시 디버그용 라우트.
-// 배포 후 브라우저에서 이 주소로 들어가면 전체 카테고리 이름+코드 목록이 그대로 보입니다.
-// (배틀 아이템 코드 확인 끝나면 이 라우트는 지워도 됩니다)
+// 카테고리 코드 확인용 디버그 라우트
 app.get("/debug/categories", async (req, res) => {
   const key = getNextApiKey();
   if (!key) {
@@ -60,13 +63,13 @@ app.get("/debug/categories", async (req, res) => {
 });
 
 // ===== 공통 함수 =====
-async function callLostArk(path, res) {
+async function callLostArk(apiPath, res) {
   const currentKey = getNextApiKey();
   if (!currentKey) {
     return res.status(500).json({ error: "서버에 API 키가 설정되지 않았습니다." });
   }
   try {
-    const response = await fetch(`${LOSTARK_BASE_URL}${path}`, {
+    const response = await fetch(`${LOSTARK_BASE_URL}${apiPath}`, {
       headers: {
         accept: "application/json",
         authorization: `bearer ${currentKey}`,
@@ -77,12 +80,12 @@ async function callLostArk(path, res) {
     try {
       data = JSON.parse(text);
     } catch (e) {
-      console.error(`로스트아크 API 응답이 JSON 아님: ${path} / HTTP ${response.status} / ${text.slice(0, 80)}`);
+      console.error(`로스트아크 API 응답이 JSON 아님: ${apiPath} / HTTP ${response.status} / ${text.slice(0, 80)}`);
       return res.status(502).json({ error: "로스트아크 API 호출 중 오류가 발생했습니다." });
     }
     res.status(response.status).json(data);
   } catch (err) {
-    console.error(`로스트아크 API 호출 실패: ${path}`, err.message);
+    console.error(`로스트아크 API 호출 실패: ${apiPath}`, err.message);
     res.status(502).json({ error: "로스트아크 API 호출 중 오류가 발생했습니다." });
   }
 }
@@ -168,15 +171,11 @@ app.get("/character/:name/all", async (req, res) => {
     const data = await response.json();
 
     if (response.ok) {
-
-
       characterCache.delete(cacheKey);
       while (characterCache.size >= CHARACTER_CACHE_MAX) {
         characterCache.delete(characterCache.keys().next().value);
       }
       characterCache.set(cacheKey, { data, timestamp: now });
-
-      
     }
     res.status(response.status).json({ ...data, Cached: false });
   } catch (err) {
@@ -193,7 +192,6 @@ setInterval(() => {
     }
   }
 }, 10 * 60 * 1000);
-
 
 // ===== 원정대(같은 계정 캐릭터 목록) 조회 =====
 const SIBLINGS_CACHE_TTL = 60 * 1000;
@@ -250,14 +248,19 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000);
 
-
 // 하위 호환
-app.get("/character/:name", (req, res) => callLostArk(`/armories/characters/${encodeURIComponent(req.params.name)}/profiles`, res));
-app.get("/character/:name/arkpassive", (req, res) => callLostArk(`/armories/characters/${encodeURIComponent(req.params.name)}/arkpassive`, res));
+app.get("/character/:name", (req, res) =>
+  callLostArk(`/armories/characters/${encodeURIComponent(req.params.name)}/profiles`, res)
+);
+app.get("/character/:name/arkpassive", (req, res) =>
+  callLostArk(`/armories/characters/${encodeURIComponent(req.params.name)}/arkpassive`, res)
+);
 // API 11.0.0에서 캘린더 API 삭제
-app.get("/gamecontents/calendar", (req, res) => res.status(410).json({ error: "캘린더 API가 삭제되었습니다." }));
-app.get("/news/events", (req, res) => callLostArk(`/news/events`, res));
-app.get("/news/notices", (req, res) => callLostArk(`/news/notices`, res));
+app.get("/gamecontents/calendar", (req, res) =>
+  res.status(410).json({ error: "캘린더 API가 삭제되었습니다." })
+);
+app.get("/news/events", (req, res) => callLostArk("/news/events", res));
+app.get("/news/notices", (req, res) => callLostArk("/news/notices", res));
 
 // =================================================================
 // ===== 시세/경매 캐시 매니저 (상태 제어 추가) =====
@@ -270,20 +273,22 @@ const CACHE = {
   auctionEngravings: { data: null, updatedAt: null, lastSuccessAt: null, lastAttemptAt: null, apiStatus: "OFFLINE", intervalMs: 10000, lastRequestedAt: 0, isFetching: false, refreshPromise: null },
   gems:              { data: null, updatedAt: null, lastSuccessAt: null, lastAttemptAt: null, apiStatus: "OFFLINE", intervalMs: 8000,  lastRequestedAt: 0, isFetching: false, refreshPromise: null },
   life:              { data: null, updatedAt: null, lastSuccessAt: null, lastAttemptAt: null, apiStatus: "OFFLINE", intervalMs: 25000, lastRequestedAt: 0, isFetching: false, refreshPromise: null },
-  // 2026년 8월 6일 추가: 배틀 아이템(전투 용품) / 에스더의 기운
   battleItems:       { data: null, updatedAt: null, lastSuccessAt: null, lastAttemptAt: null, apiStatus: "OFFLINE", intervalMs: 15000, lastRequestedAt: 0, isFetching: false, refreshPromise: null },
   esther:            { data: null, updatedAt: null, lastSuccessAt: null, lastAttemptAt: null, apiStatus: "OFFLINE", intervalMs: 20000, lastRequestedAt: 0, isFetching: false, refreshPromise: null },
 };
 
+// 2부 성장 재료 카테고리
+// 50010: 슬롯 성장 재료 / 51100: 무기 진화 재료 / 230000: 아크 그리드 재료
 async function refreshEnhanceCache() {
   const key = getNextApiKey();
   if (!key) { CACHE.enhance.apiStatus = "OFFLINE"; return; }
   try {
-    const [refineItems, supportItems] = await Promise.all([
+    const [slotItems, weaponItems, arcItems] = await Promise.all([
       fetchMarketPages(50010, key),
-      fetchMarketPages(50020, key),
+      fetchMarketPages(51100, getNextApiKey() || key),
+      fetchMarketPages(230000, getNextApiKey() || key),
     ]);
-    const items = [...refineItems, ...supportItems];
+    const items = [...slotItems, ...weaponItems, ...arcItems];
     if (items.length > 0) {
       CACHE.enhance.data = { TotalCount: items.length, Items: items };
       CACHE.enhance.updatedAt = Date.now();
@@ -309,9 +314,6 @@ async function refreshEngravingsCache() {
       CACHE.engravings.lastSuccessAt = Date.now();
       CACHE.engravings.apiStatus = "ONLINE";
 
-      // 2026년 8월 6일 추가: 각인서 히스토리 그래프가 항상 0으로 뜨는 문제 디버깅용.
-      // 유물 등급 각인서 1개를 골라서 원본 필드를 한 번 콘솔에 찍어봄.
-      // (배포 로그에서 확인 후 필요 없으면 지워도 됩니다)
       const sampleRelic = items.find((it) => it.Grade === "유물");
       if (sampleRelic) {
         console.log("[debug] 유물 각인서 샘플 아이템:", {
@@ -349,7 +351,7 @@ async function refreshLifeCache() {
 }
 
 // =================================================================
-// ===== 배틀 아이템(전투 용품) - 2026년 8월 6일 추가 =====
+// ===== 배틀 아이템(전투 용품) =====
 // 카테고리: 전투 용품(60000) 하위 4개 - 회복형/공격형/기능성/버프형
 // =================================================================
 const BATTLE_ITEM_SUBCATS = {
@@ -387,13 +389,8 @@ async function refreshBattleItemsCache() {
 }
 
 // =================================================================
-// ===== 에스더의 기운 - 2026년 8월 6일 추가 =====
-// 등급이 "에스더"인 특수 아이템. 카테고리 트리에 별도 리프 코드가 없어서
-// 이름 검색(ItemName) + 등급 필터(ItemGrade: "에스더")로 찾음.
+// ===== 에스더의 기운 =====
 // =================================================================
-// 2026년 8월 7일 수정: 다른 사이트 네트워크 응답으로 확인됨 — 에스더의 기운은
-// "무기 진화 재료"(CategoryCode 51100) 카테고리의 정상적인 거래소 아이템이었음.
-// (경매장이 아니라 거래소라서 일별 Stats 히스토리도 정상적으로 나옴)
 const ESTHER_CANDIDATE_CATEGORIES = [51100, 51000, 50000, 230000, 90800, 170000];
 
 async function trySearchEsther(key, categoryCode) {
@@ -449,24 +446,17 @@ async function refreshEstherCache() {
 
 // =================================================================
 // ===== 보석 자체 히스토리 (30분마다 기록 → 전일 평균으로 변동 계산) =====
-// 공식 API는 경매장(보석) 아이템의 과거 시세를 주지 않음.
-// 그래서 이 서버가 30분마다 보석 최저가를 기록하고,
-//  - 하루 평균(avgPrice)을 만들어 "최근 10일 그래프"에 쓰고
-//  - 어제 평균을 YDayAvgPrice로 내려줘서 시세 페이지의 "전일 대비"가 나오게 함.
-//
-// 기록 저장 위치 (재배포/재시작해도 남도록):
-//  1순위) Upstash Redis (환경변수 UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN 이 있을 때)
-//  2순위) 파일 (환경변수 DATA_DIR 폴더, 없으면 서버 폴더) - 재배포하면 사라질 수 있음
+// 2026-12-23: 경매장 삭제 → 거래소(CategoryCode 210000) 최저가 기록
+// 보석: 광휘의 보석 1~10, 성휘의 보석 11~12
 // =================================================================
-const GEM_NAMES = [
-  "10레벨 겁화의 보석", "9레벨 겁화의 보석", "8레벨 겁화의 보석", "7레벨 겁화의 보석",
-  "10레벨 작열의 보석", "9레벨 작열의 보석", "8레벨 작열의 보석", "7레벨 작열의 보석",
-];
+const GEM_NAMES = [];
+for (let lv = 1; lv <= 10; lv++) {
+  GEM_NAMES.push(`${lv}레벨 광휘의 보석`);
+}
+for (let lv = 11; lv <= 12; lv++) {
+  GEM_NAMES.push(`${lv}레벨 성휘의 보석`);
+}
 
-// gemName -> [{ date, avgPrice, min, max, tradeCount, sum, n }, ...] (오래된 순, 최대 GEM_HISTORY_MAX_DAYS일)
-//   sum/n : 그날 30분 기록들의 합계/개수 → avgPrice = sum / n
-//   min/max : 그날 30분 기록들 중 가장 낮은/높은 최저가 (실제 하루 중 최저·최고와는 30분 간격만큼 차이날 수 있음)
-//   tradeCount : 가장 최근 기록 시점의 경매장 매물 총 개수
 const GEM_HISTORY = new Map();
 const GEM_HISTORY_MAX_DAYS = 30;
 const GEM_SAMPLE_INTERVAL_MS = 30 * 60 * 1000; // 30분
@@ -479,7 +469,6 @@ const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || "";
 const USE_REDIS = Boolean(UPSTASH_URL && UPSTASH_TOKEN);
 const GEM_HISTORY_REDIS_KEY = "loaviewer:gem_history";
 
-// Upstash REST API: POST 주소 + 명령어를 JSON 배열로 보냄. 예) ["SET","키","값"]
 async function redisCommand(args) {
   const res = await fetch(UPSTASH_URL, {
     method: "POST",
@@ -493,7 +482,12 @@ async function redisCommand(args) {
 
 function applyLoadedHistory(obj) {
   Object.keys(obj).forEach((gemName) => GEM_HISTORY.set(gemName, obj[gemName]));
-  console.log("[gem-history] 기존 히스토리 불러옴:", Object.keys(obj).length, "개 보석 /", USE_REDIS ? "Upstash Redis" : GEM_HISTORY_FILE);
+  console.log(
+    "[gem-history] 기존 히스토리 불러옴:",
+    Object.keys(obj).length,
+    "개 보석 /",
+    USE_REDIS ? "Upstash Redis" : GEM_HISTORY_FILE
+  );
 }
 
 async function loadGemHistory() {
@@ -514,14 +508,15 @@ async function loadGemHistory() {
 
 async function saveGemHistory() {
   const obj = {};
-  GEM_HISTORY.forEach((history, gemName) => { obj[gemName] = history; });
+  GEM_HISTORY.forEach((history, gemName) => {
+    obj[gemName] = history;
+  });
   const json = JSON.stringify(obj);
   try {
     if (USE_REDIS) {
       await redisCommand(["SET", GEM_HISTORY_REDIS_KEY, json]);
     } else {
       fs.mkdirSync(GEM_HISTORY_DIR, { recursive: true });
-      // 쓰는 도중 꺼져도 파일이 깨지지 않도록 임시 파일에 쓴 뒤 교체
       const tmp = GEM_HISTORY_FILE + ".tmp";
       fs.writeFileSync(tmp, json, "utf-8");
       fs.renameSync(tmp, GEM_HISTORY_FILE);
@@ -531,18 +526,15 @@ async function saveGemHistory() {
   }
 }
 
-// 서버 시작 시 한 번 불러옴. 보석 갱신은 이게 끝난 뒤에 시작함(덮어쓰기 방지)
 const gemHistoryReady = loadGemHistory();
 
 function getKstDateString(date = new Date()) {
-  // 서버 시간대와 상관없이 한국 날짜(YYYY-MM-DD) 기준으로 하루를 구분
   const kst = new Date(date.getTime() + 9 * 60 * 60 * 1000);
   return kst.toISOString().slice(0, 10);
 }
 
-// 30분마다 호출: 그날의 합계/개수에 누적하고 평균을 갱신
 function recordGemSample(gemName, price, listingCount) {
-  if (!(price > 0)) return; // 매물이 없거나 가격을 못 구한 경우는 기록하지 않음
+  if (!(price > 0)) return;
   const today = getKstDateString();
 
   let history = GEM_HISTORY.get(gemName);
@@ -558,7 +550,6 @@ function recordGemSample(gemName, price, listingCount) {
     while (history.length > GEM_HISTORY_MAX_DAYS) history.shift();
   }
 
-  // 예전 형식(sum/n 없이 avgPrice만 있던 기록)이 오늘 날짜로 남아 있는 경우 대비
   if (last.n === undefined) {
     last.sum = last.avgPrice || 0;
     last.n = last.avgPrice ? 1 : 0;
@@ -567,12 +558,11 @@ function recordGemSample(gemName, price, listingCount) {
   last.sum += price;
   last.n += 1;
   last.avgPrice = Math.round(last.sum / last.n);
-  last.min = last.min > 0 ? Math.min(last.min, price) : price; // 예전 형식 기록(min 없음)도 안전하게 처리
+  last.min = last.min > 0 ? Math.min(last.min, price) : price;
   last.max = last.max > 0 ? Math.max(last.max, price) : price;
   last.tradeCount = listingCount;
 }
 
-// 오늘(한국 날짜 기준)까지 기록된 최저/최고. 현재가도 포함해서 계산. 기록이 없으면 현재가로 대체
 function getGemTodayRange(gemName, currentPrice) {
   const history = GEM_HISTORY.get(gemName);
   const today = getKstDateString();
@@ -582,21 +572,100 @@ function getGemTodayRange(gemName, currentPrice) {
   return { min: lo || 0, max: hi || 0 };
 }
 
-// 어제(한국 날짜 기준) 평균 가격. 기록이 없으면 0
 function getGemYesterdayAvg(gemName) {
   const history = GEM_HISTORY.get(gemName);
   if (!history) return 0;
   const yesterday = getKstDateString(new Date(Date.now() - 24 * 60 * 60 * 1000));
   const entry = history.find((e) => e.date === yesterday);
   if (!entry) return 0;
-  return entry.n ? Math.round(entry.sum / entry.n) : (entry.avgPrice || 0);
+  return entry.n ? Math.round(entry.sum / entry.n) : entry.avgPrice || 0;
 }
 
-// API 11.0.0에서 경매 API(/auctions/items) 삭제 → 보석 시세 수집 중단
-// 기존 히스토리는 /markets/gems/stats 로 계속 조회됩니다.
+// 2026-12-23: 거래소 보석(CategoryCode 210000)으로 시세 수집
 async function refreshGemsCache() {
-  CACHE.gems.apiStatus = "OFFLINE";
+  const key = getNextApiKey();
+  if (!key) {
+    CACHE.gems.apiStatus = "OFFLINE";
+    return;
+  }
+
+  try {
+    const raw = await fetchMarketPages(210000, key);
+
+    // 광휘/성휘만 필터 + 히스토리용 필드 보강
+    const items = (raw || [])
+      .filter((it) => {
+        const name = it.Name || "";
+        return name.includes("광휘의 보석") || name.includes("성휘의 보석");
+      })
+      .map((it) => {
+        const name = it.Name || "";
+        const min = Number(it.CurrentMinPrice) || 0;
+        const yday = getGemYesterdayAvg(name);
+        const range = getGemTodayRange(name, min);
+
+        // 히스토리 스냅샷 (매 갱신마다 기록하지 않고, 30분 간격은 아래 타이머가 담당)
+        // 여기서는 응답에 어제 평균/오늘 범위를 주입만 함
+        return {
+          ...it,
+          // 프론트가 기대하는 필드명 유지
+          CurrentMinPrice: min,
+          RecentPrice: Number(it.RecentPrice) || min,
+          YDayAvgPrice: yday || Number(it.YDayAvgPrice) || 0,
+          DayMinPrice: range.min,
+          DayMaxPrice: range.max,
+        };
+      })
+      .sort((a, b) => {
+        const la = parseInt(String(a.Name || "").match(/(\d+)레벨/)?.[1] || "0", 10);
+        const lb = parseInt(String(b.Name || "").match(/(\d+)레벨/)?.[1] || "0", 10);
+        return lb - la;
+      });
+
+    if (items.length > 0) {
+      CACHE.gems.data = { TotalCount: items.length, Items: items };
+      CACHE.gems.updatedAt = Date.now();
+      CACHE.gems.lastSuccessAt = Date.now();
+      CACHE.gems.apiStatus = "ONLINE";
+      console.log(`[gems] 캐시 갱신 완료: ${items.length}개`);
+    } else {
+      console.log("[gems] 거래소에서 광휘/성휘 보석을 찾지 못함");
+      CACHE.gems.apiStatus = "OFFLINE";
+    }
+  } catch (err) {
+    console.error("[cache] gems 갱신 실패:", err.message);
+    CACHE.gems.apiStatus = "OFFLINE";
+  }
 }
+
+// 30분마다 보석 최저가 스냅샷 기록 + 저장
+async function sampleGemPrices() {
+  try {
+    await gemHistoryReady;
+    // 최신 캐시가 있으면 그걸 쓰고, 없으면 한 번 갱신
+    if (!CACHE.gems.data || CACHE.gems.apiStatus !== "ONLINE") {
+      await startRefresh("gems");
+    }
+    const items = CACHE.gems.data?.Items || [];
+    for (const it of items) {
+      const name = it.Name || "";
+      const price = Number(it.CurrentMinPrice) || 0;
+      if (GEM_NAMES.includes(name) && price > 0) {
+        recordGemSample(name, price, it.TradeCount || 0);
+      }
+    }
+    await saveGemHistory();
+    console.log("[gem-history] 30분 스냅샷 저장 완료:", items.length, "개");
+  } catch (err) {
+    console.error("[gem-history] 스냅샷 실패:", err.message);
+  }
+}
+
+// 서버 기동 후 히스토리 로드가 끝나면 첫 샘플 + 30분 주기
+gemHistoryReady.then(() => {
+  sampleGemPrices();
+  setInterval(sampleGemPrices, GEM_SAMPLE_INTERVAL_MS);
+});
 
 async function refreshAuctionEngravingsCache() {
   const key = getNextApiKey();
@@ -679,8 +748,6 @@ const REFRESHERS = {
   esther: refreshEstherCache,
 };
 
-// 같은 카테고리를 동시에 여러 번 갱신하지 않도록, 진행 중인 작업 하나를 모두가 공유
-// (워밍업 / 워처 / 방문자 요청 / 보석 30분 기록이 전부 이 함수를 거침)
 function startRefresh(name) {
   const entry = CACHE[name];
   if (entry.refreshPromise) return entry.refreshPromise;
@@ -696,7 +763,6 @@ function startRefresh(name) {
   return entry.refreshPromise;
 }
 
-// 워밍업
 async function warmUpCaches() {
   console.log("[cache] 서버 시작 - 캐시 워밍업 시작");
   for (const name of Object.keys(REFRESHERS)) {
@@ -711,7 +777,6 @@ async function warmUpCaches() {
 }
 warmUpCaches();
 
-// 워처: 방문자가 있는 동안(마지막 요청 후 IDLE_LIMIT_MS 이내) 각 카테고리를 intervalMs마다 갱신
 Object.keys(CACHE).forEach((name) => {
   setInterval(() => {
     const entry = CACHE[name];
@@ -722,8 +787,6 @@ Object.keys(CACHE).forEach((name) => {
     const someoneIsHere = now - entry.lastRequestedAt < IDLE_LIMIT_MS;
     if (!someoneIsHere) return;
 
-    // 성공 여부와 무관하게 "마지막으로 시도한 시각" 기준으로 간격을 지킴
-    // (계속 실패하는 상황에서도 intervalMs를 무시하고 매초 재시도하는 걸 방지)
     const dueForRefresh = !entry.lastAttemptAt || now - entry.lastAttemptAt >= entry.intervalMs;
     if (!dueForRefresh) return;
 
@@ -731,10 +794,6 @@ Object.keys(CACHE).forEach((name) => {
   }, 1000);
 });
 
-// 캐시 반환 라우트
-// - 데이터가 STALE_WAIT_MS보다 오래됐으면(예: 방문자가 한동안 없었음) 응답하기 전에 먼저 갱신해서 최신 시세를 줌
-// - 갱신이 WAIT_TIMEOUT_MS보다 오래 걸리면 기다리지 않고 지금 가진 데이터로 응답
-// - 점검 중(OFFLINE)이면 방문자를 기다리게 하지 않고 마지막 성공 데이터를 바로 반환
 const STALE_WAIT_MS = 30 * 1000;
 const WAIT_TIMEOUT_MS = 3000;
 
@@ -747,7 +806,6 @@ async function sendCache(name, res) {
     const age = entry.updatedAt ? now - entry.updatedAt : Infinity;
     const canRetry = !entry.lastAttemptAt || now - entry.lastAttemptAt >= entry.intervalMs;
 
-    // 이미 갱신이 진행 중이면(워밍업 포함) 그 작업을 기다리고, 아니면 필요할 때 새로 시작
     let pending = entry.refreshPromise;
     if (!pending && age > STALE_WAIT_MS && canRetry) pending = startRefresh(name);
 
@@ -758,8 +816,8 @@ async function sendCache(name, res) {
     const responseData = entry.data || { TotalCount: 0, Items: [] };
     res.json({
       ready: true,
-      apiStatus: entry.apiStatus,         // ONLINE / OFFLINE
-      lastSuccessAt: entry.lastSuccessAt, // 마지막 성공 타임스탬프 (ms)
+      apiStatus: entry.apiStatus,
+      lastSuccessAt: entry.lastSuccessAt,
       UpdatedAt: entry.updatedAt,
       ...responseData,
     });
@@ -778,10 +836,10 @@ app.get("/markets/esther", (req, res) => sendCache("esther", res));
 app.get("/auctions/items", (req, res) => sendCache("auctionEngravings", res));
 
 // =================================================================
-// ===== 아이템 상세 히스토리 (최근 10일 시세/거래량) - 2026년 8월 6일 추가 =====
+// ===== 아이템 상세 히스토리 (최근 10일 시세/거래량) =====
 // =================================================================
 const ITEM_STATS_CACHE = new Map();
-const ITEM_STATS_TTL = 5 * 60 * 1000; // 5분 캐시 (같은 아이템 반복 클릭 시 API 절약)
+const ITEM_STATS_TTL = 5 * 60 * 1000;
 
 app.get("/markets/item/:itemId/stats", async (req, res) => {
   const { itemId } = req.params;
@@ -810,36 +868,26 @@ app.get("/markets/item/:itemId/stats", async (req, res) => {
     }
 
     const data = await response.json();
-
-    // 2026년 8월 6일 수정 (핵심 버그 수정):
-    // 공식 API가 같은 이름의 아이템을 "변형" 여러 개를 배열로 줄 때가 있음.
-    // (예: TradeRemainCount가 다른 두 항목 — 하나는 거래 이력이 전혀 없어 Stats가 전부 0,
-    //  다른 하나는 실제 거래 데이터가 들어있는 진짜 항목)
-    // 기존 코드는 무조건 배열의 0번째만 썼는데, 하필 그게 "빈" 변형이면 항상 0으로만 표시되는 문제가 있었음.
-    // → 배열 안에서 TradeCount 합계가 가장 큰(=실제 거래가 있는) 항목을 골라 쓰도록 수정.
     const itemDataArray = Array.isArray(data) ? data : [data];
 
     function sumTradeCount(entry) {
       return (entry?.Stats || []).reduce((sum, s) => sum + (Number(s.TradeCount) || 0), 0);
     }
 
-    const itemData = itemDataArray.reduce((best, cur) => {
-      if (!best) return cur;
-      return sumTradeCount(cur) > sumTradeCount(best) ? cur : best;
-    }, null) || itemDataArray[0];
+    const itemData =
+      itemDataArray.reduce((best, cur) => {
+        if (!best) return cur;
+        return sumTradeCount(cur) > sumTradeCount(best) ? cur : best;
+      }, null) || itemDataArray[0];
 
     const rawStats = itemData?.Stats || [];
 
-    // 2026년 8월 6일 추가: 각인서 그래프가 계속 0으로 뜨는 문제 디버깅용 로그.
-    // 배포 로그(cloudtype 콘솔)에서 실제 원본 필드명/값을 확인할 수 있음.
-    // 정상적으로 나온다고 확인되면 이 로그는 지워도 됨.
     if (rawStats.length > 0) {
       console.log(`[debug] itemId=${itemId} (${itemData?.Name}) 원본 Stats 전체(최대10일):`, rawStats.slice(0, 10));
     } else {
       console.log(`[debug] itemId=${itemId} 응답에 Stats 필드가 비어있음. 원본 응답:`, itemData);
     }
 
-    // 필드명이 흔들려도(대소문자 등) 방어적으로 읽음
     const pick = (obj, keys) => {
       for (const k of keys) {
         if (obj[k] !== undefined && obj[k] !== null && obj[k] !== "") return obj[k];
@@ -847,15 +895,15 @@ app.get("/markets/item/:itemId/stats", async (req, res) => {
       return null;
     };
 
-    // 공식 API는 최신 날짜가 먼저 오므로, 최근 10일만 잘라서 날짜 오름차순(과거→최신)으로 뒤집음
-    const stats = rawStats.slice(0, 10).reverse().map((s) => ({
-      date: pick(s, ["Date", "date"]),
-      avgPrice: Number(pick(s, ["AvgPrice", "avgPrice"])) || 0,
-      tradeCount: Number(pick(s, ["TradeCount", "tradeCount"])) || 0,
-    }));
+    const stats = rawStats
+      .slice(0, 10)
+      .reverse()
+      .map((s) => ({
+        date: pick(s, ["Date", "date"]),
+        avgPrice: Number(pick(s, ["AvgPrice", "avgPrice"])) || 0,
+        tradeCount: Number(pick(s, ["TradeCount", "tradeCount"])) || 0,
+      }));
 
-    // 값이 전부 0이면(=진짜로 거래가 없었던 기간일 수 있음) 프론트에서 구분해서
-    // 안내 문구를 보여줄 수 있도록 플래그를 같이 내려줌
     const allZero = stats.length > 0 && stats.every((s) => s.avgPrice === 0 && s.tradeCount === 0);
 
     const payload = {
@@ -874,17 +922,19 @@ app.get("/markets/item/:itemId/stats", async (req, res) => {
 });
 
 // =================================================================
-// ===== 보석 자체 히스토리 조회 (2026년 8월 6일 추가) =====
-// 예: GET /markets/gems/stats?level=10&type=겁화
+// ===== 보석 자체 히스토리 조회 =====
+// 예: GET /markets/gems/stats?level=10&type=광휘
 // =================================================================
 app.get("/markets/gems/stats", (req, res) => {
   const { level, type } = req.query;
 
   if (!level || !type) {
-    return res.status(400).json({ error: "level, type 쿼리 파라미터가 필요합니다. 예: ?level=10&type=겁화" });
+    return res.status(400).json({
+      error: "level, type 쿼리 파라미터가 필요합니다. 예: ?level=10&type=광휘",
+    });
   }
-  if (!["겁화", "작열"].includes(type)) {
-    return res.status(400).json({ error: "type은 '겁화' 또는 '작열'만 가능합니다." });
+  if (!["광휘", "성휘"].includes(type)) {
+    return res.status(400).json({ error: "type은 '광휘' 또는 '성휘'만 가능합니다." });
   }
 
   const gemName = `${level}레벨 ${type}의 보석`;
@@ -897,7 +947,7 @@ app.get("/markets/gems/stats", (req, res) => {
   res.json({
     name: gemName,
     stats,
-    note: "공식 API는 경매장 아이템의 과거 시세를 제공하지 않아, 이 서버가 매일 관측한 스냅샷을 누적한 데이터입니다. 서버가 켜져 있던 기간만큼만 쌓입니다.",
+    note: "공식 API는 과거 시세를 제공하지 않아, 이 서버가 관측한 스냅샷을 누적한 데이터입니다. 서버가 켜져 있던 기간만큼만 쌓입니다.",
   });
 });
 
