@@ -3,7 +3,7 @@
 // - 클라이언트(사이트)는 이 서버에만 요청을 보내고,
 // - 이 서버가 대신 로스트아크 공식 API에 키를 붙여서 호출한 뒤 결과를 돌려줌
 // - API 키는 절대 이 파일에 직접 쓰지 않고, 클라우드타입 "환경변수"에만 저장함
-
+//
 // 2026-12-23 패치 반영:
 // - 경매장 API 삭제 → 보석은 거래소 CategoryCode 210000 사용
 // - 보석 이름: 겁화/작열 → 광휘의 보석(1~10), 성휘의 보석(11~12)
@@ -480,21 +480,63 @@ async function redisCommand(args) {
   return data.result;
 }
 
+// 같은 날짜면 필드 병합, 날짜 기준으로 정렬 (짧은 기록이 긴 기록을 덮어쓰지 않도록)
+function mergeHistoryLists(a = [], b = []) {
+  const byDate = new Map();
+  for (const e of [...a, ...b]) {
+    if (!e || !e.date) continue;
+    if (!byDate.has(e.date)) {
+      byDate.set(e.date, { ...e });
+      continue;
+    }
+    const prev = byDate.get(e.date);
+    const sum = (prev.sum || 0) + (e.sum || 0);
+    const n = (prev.n || 0) + (e.n || 0);
+    const minCandidates = [prev.min, e.min].filter((v) => v > 0);
+    const maxCandidates = [prev.max, e.max].filter((v) => v > 0);
+    byDate.set(e.date, {
+      date: e.date,
+      sum,
+      n,
+      avgPrice: n > 0 ? Math.round(sum / n) : prev.avgPrice || e.avgPrice || 0,
+      min: minCandidates.length ? Math.min(...minCandidates) : 0,
+      max: maxCandidates.length ? Math.max(...maxCandidates) : 0,
+      tradeCount: Math.max(prev.tradeCount || 0, e.tradeCount || 0),
+    });
+  }
+  return [...byDate.values()].sort((x, y) => String(x.date).localeCompare(String(y.date)));
+}
+
 function applyLoadedHistory(obj) {
-  Object.keys(obj).forEach((gemName) => GEM_HISTORY.set(gemName, obj[gemName]));
+  let totalDays = 0;
+  Object.keys(obj).forEach((gemName) => {
+    const incoming = obj[gemName] || [];
+    const existing = GEM_HISTORY.get(gemName) || [];
+    const merged = mergeHistoryLists(existing, incoming);
+    GEM_HISTORY.set(gemName, merged);
+    totalDays += merged.length;
+  });
   console.log(
     "[gem-history] 기존 히스토리 불러옴:",
     Object.keys(obj).length,
-    "개 보석 /",
+    "개 보석 / 총",
+    totalDays,
+    "일 /",
     USE_REDIS ? "Upstash Redis" : GEM_HISTORY_FILE
   );
+  // 광휘 7~10 일수 로그 (마이그레이션 확인용)
+  for (const lv of [7, 8, 9, 10]) {
+    const name = `${lv}레벨 광휘의 보석`;
+    const days = (GEM_HISTORY.get(name) || []).length;
+    console.log(`[gem-history]   ${name}: ${days}일`);
+  }
 }
 
 async function loadGemHistory() {
   try {
     if (USE_REDIS) {
       const raw = await redisCommand(["GET", GEM_HISTORY_REDIS_KEY]);
-      if (raw) applyLoadedHistory(JSON.parse(raw));
+      if (raw) applyLoadedHistory(typeof raw === "string" ? JSON.parse(raw) : raw);
       else console.log("[gem-history] Redis에 기존 히스토리 없음 (새로 시작)");
     } else if (fs.existsSync(GEM_HISTORY_FILE)) {
       applyLoadedHistory(JSON.parse(fs.readFileSync(GEM_HISTORY_FILE, "utf-8")));
@@ -507,12 +549,29 @@ async function loadGemHistory() {
 }
 
 async function saveGemHistory() {
-  const obj = {};
-  GEM_HISTORY.forEach((history, gemName) => {
-    obj[gemName] = history;
-  });
-  const json = JSON.stringify(obj);
   try {
+    // 저장 전에 Redis/파일의 최신본과 한 번 더 병합 → 짧은 메모리가 긴 히스토리를 지우지 않음
+    if (USE_REDIS) {
+      try {
+        const raw = await redisCommand(["GET", GEM_HISTORY_REDIS_KEY]);
+        if (raw) {
+          const remote = typeof raw === "string" ? JSON.parse(raw) : raw;
+          Object.keys(remote || {}).forEach((gemName) => {
+            const merged = mergeHistoryLists(GEM_HISTORY.get(gemName) || [], remote[gemName] || []);
+            GEM_HISTORY.set(gemName, merged);
+          });
+        }
+      } catch (e) {
+        console.error("[gem-history] 저장 전 원격 병합 실패(계속 진행):", e.message);
+      }
+    }
+
+    const obj = {};
+    GEM_HISTORY.forEach((history, gemName) => {
+      obj[gemName] = history;
+    });
+    const json = JSON.stringify(obj);
+
     if (USE_REDIS) {
       await redisCommand(["SET", GEM_HISTORY_REDIS_KEY, json]);
     } else {
