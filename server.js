@@ -42,6 +42,45 @@ app.get("/", (req, res) => {
   res.send("LOA proxy server is running");
 });
 
+async function callLostArkNews(path, res) {
+  const key = getNextApiKey();
+  if (!key) {
+    return res.status(500).json({ error: "서버에 API 키가 설정되지 않았습니다." });
+  }
+  try {
+    const response = await fetch(`${LOSTARK_BASE_URL}${path}`, {
+      headers: {
+        accept: "application/json",
+        authorization: `bearer ${key}`,
+      },
+    });
+    const text = await response.text();
+    let data;
+    try { data = JSON.parse(text); }
+    catch {
+      return res.status(502).json({
+        error: "공식 API 응답이 JSON이 아닙니다.",
+        status: response.status,
+        body: text.slice(0, 200),
+      });
+    }
+    return res.status(response.status).json(data);
+  } catch (err) {
+    console.error("news proxy error:", path, err.message);
+    return res.status(502).json({ error: "뉴스 API 프록시 중 오류", detail: err.message });
+  }
+}
+
+app.get("/news/events", async (req, res) => {
+  return callLostArkNews("/news/events", res);
+});
+
+app.get("/news/notices", async (req, res) => {
+  const type = req.query.type ? `?type=${encodeURIComponent(req.query.type)}` : "";
+  return callLostArkNews(`/news/notices${type}`, res);
+});
+
+
 // 카테고리 코드 확인용 디버그 라우트
 app.get("/debug/categories", async (req, res) => {
   const key = getNextApiKey();
