@@ -279,8 +279,11 @@ async function refreshEnhanceCache() {
   const key = getNextApiKey();
   if (!key) { CACHE.enhance.apiStatus = "OFFLINE"; return; }
   try {
-    // 패치 후 50020 분류 삭제 → 50010(슬롯 성장 재료)만 조회
-    const items = await fetchMarketPages(50010, key);
+    const [refineItems, supportItems] = await Promise.all([
+      fetchMarketPages(50010, key),
+      fetchMarketPages(50020, key),
+    ]);
+    const items = [...refineItems, ...supportItems];
     if (items.length > 0) {
       CACHE.enhance.data = { TotalCount: items.length, Items: items };
       CACHE.enhance.updatedAt = Date.now();
